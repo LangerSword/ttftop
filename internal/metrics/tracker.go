@@ -153,7 +153,7 @@ func (tr *Tracker) Record(prev, cur *Snapshot) []Request {
 				continue
 			}
 			key := liveKey{slot: s.ID, task: s.IDTask}
-			if _, exists := tr.live[key]; !exists {
+			if _, exists := tr.live[key]; !exists && !tr.closed[key] {
 				tr.live[key] = newLive(s, prev.At)
 			}
 		}

@@ -1,33 +1,17 @@
 # ttftop
 
-A read-only terminal dashboard for [llama.cpp](https://github.com/ggml-org/llama.cpp) servers. It polls `/health`, `/props` and `/slots`, derives time-to-first-token and token rates, and prices the same token volume against cloud APIs.
+A full-screen terminal dashboard for [llama.cpp](https://github.com/ggml-org/llama.cpp) servers, laid out like btop: a segmented status bar, framed meters, braille history graphs, and a live request table. It polls `/health`, `/props` and `/slots`, derives time-to-first-token and token rates, and prices the same token volume against cloud APIs.
 
 ```
- ttftop  local inference dashboard                    ● online  http://127.0.0.1:18095
- qwen4-35b-a3b-iq3_xxs.gguf · IQ3_XXS · ctx 110,592 · 1 slot · up 7m12s
-
- ╭─ throughput ───────────────────────────────────────────────────────────────╮
- │   TTFT   1.00s               · avg 1.25s                                   │
- │   PROMPT 463.2 t/s           · avg 233.0 t/s                               │
- │   GEN    18.0 t/s            · ▁▁▁▁▁▇▇▇▇▇▇▇▇█▇                              │
- │   TOKENS 2,424 in / 343 out  · 5 req · 4 done                              │
- │   KV   ░░░░░░░░░░░░░░░░░░ 0.3%  312/110,592                                │
- ╰────────────────────────────────────────────────────────────────────────────╯
-
- ╭─ live slots ───────────────────────────────────────────────────────────────╮
- │   slot task   state       prompt           decoded  ttft     gen          │
- │   0    7      generating  841/841          88       1.00s    18.0 t/s     │
- ╰────────────────────────────────────────────────────────────────────────────╯
-
- ╭─ cloud equivalent · this session ──────────────────────────────────────────╮
- │   GPT-5-nano                    $0.0003                                    │
- │   Claude Haiku 5.5 (<100k ctx)  $0.0007                                    │
- │   GPT-4o-mini                   $0.0011                                    │
- │   GPT-5-mini                    $0.0025                                    │
- │   estimate · list price · no cache or batch discounts                      │
- ╰────────────────────────────────────────────────────────────────────────────╯
-
- q quit · r refresh · 500ms poll
+┌ ttftop ───────────────────────────── ● online ─ 15:04:05 ─ 500ms ─ demo ┐
+│ throughput                    │ token history                           │
+│  GEN/PROMPT/TTFT meters       │  filled braille graph for generation    │
+│  tokens · requests · peak     │  line graph for TTFT                    │
+├ context ──────────────────────┼ slots ──────────────────────────────────┤
+│  KV meter · cache · ctx       │  live + completed requests, selectable  │
+├ cloud equivalent ─────────────┴─────────────────────────────────────────┤
+│  ten providers, cheapest first · saving vs the priciest                 │
+└ q quit · r refresh · p pause · +/- rate · c clear · ↑↓ select ──────────┘
 ```
 
 ## Why
@@ -45,12 +29,24 @@ llama.cpp serves an OpenAI-compatible API but does not report per-request latenc
 | Tokens | Prompt and decoded tokens, including the request in flight |
 | Cloud equivalent | Session token counts × the per-1M list prices in `internal/cost` |
 
-Every rate is a polling estimate. At the default 500 ms interval, TTFT and the rates are accurate to roughly one interval. Use `--interval 200ms` for tighter numbers at more HTTP requests per second.
+Every rate is a polling estimate. At the default 500 ms interval, TTFT and the rates are accurate to roughly one interval. Use `+` / `-` to change it live, or `--interval` on the command line.
+
+## Screen
+
+- **Top bar** — app, model, health, clock, poll interval, demo badge.
+- **throughput** — live gen/prompt/TTFT meters scaled to session peaks, token totals, live task, miniature histories.
+- **context** — KV occupancy, cache reuse, context size.
+- **cloud equivalent** — this session's token volume priced against ten providers, cheapest first, with the saving against the most expensive option.
+- **token history** — a filled braille graph for generation t/s and a line graph for TTFT.
+- **slots** — live and recently completed tasks, with a detail line for the selected row.
+
+The layout is responsive down to 80×24 and fills wider terminals completely.
 
 ## Requirements
 
 - Go 1.27+ (see `go.mod`).
 - A llama.cpp server with the `/slots` endpoint enabled. It is on by default; `--no-slots` turns it off.
+- A terminal at least 80 columns × 24 rows.
 - HTTP or HTTPS. The server can be local or behind a proxy.
 
 ## Build and run
@@ -65,19 +61,28 @@ go build -o ttftop ./cmd/ttftop
 ./ttftop --demo --once                    # one text report, then exit
 ```
 
+## Keys
+
+| Key | Action |
+| --- | --- |
+| `q`, `esc`, `ctrl+c` | Quit |
+| `r` | Refresh immediately (also resumes) |
+| `p`, `space` | Pause / resume polling |
+| `+`, `-` | Change the poll interval by 100 ms (100 ms – 2 s) |
+| `c` | Clear graph history and peaks |
+| `↑`, `↓`, `j`, `k` | Select a slot row |
+
 ## Flags
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--url` | `http://127.0.0.1:18095` | llama.cpp server base URL |
-| `--interval` | `500ms` | Poll interval (minimum 100ms) |
+| `--interval` | `500ms` | Poll interval (minimum 100 ms) |
 | `--demo` | off | Simulate one busy slot locally |
 | `--once` | off | Print a plain-text report and exit |
 | `--version` | off | Print the version |
 
-Keys: `q` / `esc` quit, `r` refresh immediately.
-
-## Layout
+## Code layout
 
 ```
 cmd/ttftop        flag parsing, one-shot report, Bubble Tea entrypoint
@@ -86,8 +91,10 @@ internal/metrics  per-slot task tracker and session aggregates
 internal/cost     provider price table and USD formatting
 internal/demo     deterministic synthetic slot traffic
 internal/fmtx     durations, rates, comma groups, bars
-internal/tui      Bubble Tea model, views, sparkline
+internal/tui      btop-shaped model, boxes, meters, braille graphs
 ```
+
+The graph, box and meter renderers are original Go built on Bubble Tea, Bubbles and Lip Gloss. btop was used as a behavioural and layout reference, not as a source of code or assets.
 
 ## Limits
 
@@ -95,3 +102,4 @@ internal/tui      Bubble Tea model, views, sparkline
 - Rates are between polls, not continuous counters. Very short requests can complete inside one interval and will not get a rate.
 - The cloud table is a snapshot of list prices (captured 2026-12-11), excluding cache and batch discounts. Edit `internal/cost/cost.go` when prices move.
 - Only `/slots`-capable servers are supported. vLLM, TGI and Ollama expose different telemetry.
+- No mouse support; keyboard only, like btop.
