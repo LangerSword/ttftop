@@ -102,11 +102,17 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	return nil
 }
 
-// Health fetches /health.
+// Health fetches /health. A 200 response without a status field (some
+// proxies return an error object) is treated as unhealthy.
 func (c *Client) Health(ctx context.Context) (Health, error) {
 	var h Health
-	err := c.get(ctx, "/health", &h)
-	return h, err
+	if err := c.get(ctx, "/health", &h); err != nil {
+		return h, err
+	}
+	if h.Status == "" {
+		return h, fmt.Errorf("/health: response has no status")
+	}
+	return h, nil
 }
 
 // Props fetches /props.

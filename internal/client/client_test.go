@@ -61,3 +61,14 @@ func TestInvalidURL(t *testing.T) {
 		t.Fatal("expected scheme error")
 	}
 }
+
+func TestHealthRequiresStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"error":{"message":"backend unavailable"}}`))
+	}))
+	defer srv.Close()
+	c, _ := New(srv.URL)
+	if _, err := c.Health(context.Background()); err == nil {
+		t.Fatal("expected error when /health has no status field")
+	}
+}
