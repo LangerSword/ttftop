@@ -40,6 +40,33 @@ func TestSlotsDecode(t *testing.T) {
 	}
 }
 
+func TestBaseURLTrailingSlash(t *testing.T) {
+	for _, base := range []string{"", "/", "/llama/"} {
+		var got string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = r.URL.Path
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+		}))
+		c, err := New(srv.URL + base)
+		if err != nil {
+			srv.Close()
+			t.Fatalf("base %q: %v", base, err)
+		}
+		_, err = c.Health(context.Background())
+		srv.Close()
+		if err != nil {
+			t.Fatalf("base %q: %v", base, err)
+		}
+		want := base + "health"
+		if want == "health" {
+			want = "/health"
+		}
+		if got != want {
+			t.Fatalf("base %q: path=%q want %q", base, got, want)
+		}
+	}
+}
+
 func TestNonOKStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nope", http.StatusInternalServerError)
