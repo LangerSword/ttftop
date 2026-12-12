@@ -31,6 +31,9 @@ func New(base string) (*Client, error) {
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return nil, fmt.Errorf("unsupported scheme %q (want http or https)", u.Scheme)
 	}
+	// A pasted trailing slash would double up against the endpoint paths
+	// below; keep any path prefix (a reverse proxy mount) but drop the slash.
+	u.Path = strings.TrimRight(u.Path, "/")
 	return &Client{
 		base: u,
 		http: &http.Client{Timeout: 4 * time.Second},
