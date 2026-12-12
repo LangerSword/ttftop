@@ -18,7 +18,7 @@ import (
 	"github.com/LangerSword/ttftop/internal/tui"
 )
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 func main() {
 	url := flag.String("url", client.DefaultURL, "llama.cpp server base URL")

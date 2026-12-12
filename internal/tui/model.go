@@ -60,6 +60,7 @@ type Model struct {
 	genHist  []float64
 	ttftHist []float64
 	cpuHist  []float64
+	coreHist [][]float64
 	gpuHist  []float64
 	memHist  []float64
 	peakGen  float64
@@ -238,6 +239,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) ingest(msg pollMsg) {
 	m.sysSnap = msg.sys
 	m.cpuHist = pushCapped(m.cpuHist, msg.sys.CPU.Usage, histCap)
+	if n := len(msg.sys.CPU.PerCore); n > 0 {
+		if len(m.coreHist) != n {
+			m.coreHist = make([][]float64, n)
+		}
+		for i, v := range msg.sys.CPU.PerCore {
+			m.coreHist[i] = pushCapped(m.coreHist[i], v, 60)
+		}
+	}
 	m.memHist = pushCapped(m.memHist, msg.sys.Mem.UsedFrac, histCap)
 	gpuUtil := 0.0
 	if len(msg.sys.GPUs) > 0 {
@@ -312,8 +321,8 @@ func (m Model) View() string {
 	}
 	infH := mainH - sysH
 
-	cpuW := int(math.Round(float64(w) * 0.40))
-	gpuW := int(math.Round(float64(w) * 0.32))
+	cpuW := int(math.Round(float64(w) * 0.46))
+	gpuW := int(math.Round(float64(w) * 0.30))
 	memW := w - cpuW - gpuW
 
 	leftW := int(math.Round(float64(w) * 0.36))
@@ -406,6 +415,9 @@ func (m Model) cpuBox(w, h int) boxSpec {
 	if cpu.MHz > 0 && innerW > 34 {
 		head += " " + stDim.Render(fmt.Sprintf("%.1fG", cpu.MHz/1000))
 	}
+	if innerW > 42 && len(m.cpuHist) > 1 {
+		head += " " + renderGraph(m.cpuHist, 8, 1, 1)[0]
+	}
 	rows := []string{head}
 	cols := 4
 	if innerW < 44 {
@@ -420,7 +432,7 @@ func (m Model) cpuBox(w, h int) boxSpec {
 			if idx >= len(cpu.PerCore) || idx >= cols*avail {
 				break
 			}
-			line += coreCell(idx, cpu.PerCore[idx], cellW)
+			line += coreCell(idx, cpu.PerCore[idx], m.coreHistAt(idx), cellW)
 		}
 		if line == "" {
 			break
@@ -534,13 +546,29 @@ func (m Model) memBox(w, h int) boxSpec {
 	}
 }
 
-func coreCell(i int, frac float64, w int) string {
+func (m Model) coreHistAt(i int) []float64 {
+	if i >= 0 && i < len(m.coreHist) {
+		return m.coreHist[i]
+	}
+	return nil
+}
+
+func coreCell(i int, frac float64, hist []float64, w int) string {
 	if w < 8 {
 		return ""
 	}
 	barW := clampInt(w-8, 3, 8)
+	spark := ""
+	if len(hist) > 1 {
+		if g := renderGraph(hist, barW, 1, 1); len(g) > 0 {
+			spark = g[0]
+		}
+	}
+	if spark == "" {
+		spark = miniBar(frac, barW)
+	}
 	cell := stDim.Render(fmt.Sprintf("C%-2d", i)) +
-		miniBar(frac, barW) +
+		spark +
 		stValue.Render(fmt.Sprintf("%3.0f%%", frac*100))
 	if w < 9 {
 		return padTo(cell, w)

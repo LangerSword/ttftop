@@ -13,6 +13,28 @@ consulted. No btop code or assets were copied into ttftop.
 | Upstream | `aristocratos/btop`, tag `v1.4.8` |
 | Runtime | Linux, local TTY, 160×45 and 120×30 captures |
 
+## Binary evidence (REA)
+
+The shipped artifact was also inspected with REA's offline ELF adapter
+(`inspect-binary-layout` through the REA CLI, with a caller-supplied Python
+3.12 venv containing pwntools 4.15.0, pyelftools 0.33 and unicorn 2.1.2).
+
+| | |
+| --- | --- |
+| Evidence ID | `ev_9eadf1f0c71dc0a6ee806181a3ffa13bda0d349d88a14466f715c070087a38fb` |
+| SHA-256 | `a80ebd6ceddbb64a3bc89ad9006ec011f9b61ee5b5bcd77d6a7e7f5344da4efc` |
+| Size | 1,639,640 bytes |
+| Type | ELF64 PIE, x86-64, dynamically linked, stripped |
+| Mitigations | PIE, NX, stack canary, full RELRO |
+| Needed | `libstdc++.so.6`, `libm.so.6`, `libgcc_s.so.1`, `libc.so.6` |
+| Symbols | 359 dynamic-symbol entries; no `.symtab` |
+
+This establishes target identity, sections/segments, linkage and static
+mitigations. It does **not** establish procedure bodies or UI constants: the
+MCP deep providers (Ghidra, Hopper, IDA) were not configured, so no pseudocode
+was produced. Layout behaviour is covered by the runtime captures and upstream
+source above.
+
 ## Observations (runtime)
 
 OBS-1 — Top bar. One row of framed segments: preset, menu, clock, battery,
@@ -76,6 +98,9 @@ implementation (`internal/tui/box.go`, `graph.go`, `theme.go`).
   scale with the remainder; 80×24 remains supported.
 - CPU per-core cells use 4 columns when the inner width is ≥44 and 2 otherwise,
   with a compact `■`/`·` meter rather than a full Bubbles model per core.
+  After the REA pass, each cell carries a 1-row braille history (3–7 cells wide)
+  and the aggregate CPU row carries an 8-cell history, matching btop's habit of
+  putting a graph on every CPU line.
 - GPUs are read with `nvidia-smi` every 2 s and cached; CPU/RAM/sensors are read
   from `/proc` and `/sys/class/hwmon` on every poll. The poll runs in a Bubble Tea
   command, so a slow `nvidia-smi` cannot block input.
