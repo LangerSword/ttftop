@@ -14,10 +14,11 @@ import (
 	"github.com/LangerSword/ttftop/internal/cost"
 	"github.com/LangerSword/ttftop/internal/demo"
 	"github.com/LangerSword/ttftop/internal/metrics"
+	"github.com/LangerSword/ttftop/internal/system"
 	"github.com/LangerSword/ttftop/internal/tui"
 )
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func main() {
 	url := flag.String("url", client.DefaultURL, "llama.cpp server base URL")
@@ -70,6 +71,8 @@ func runOnce(url string, interval time.Duration, demoMode bool) error {
 	var health client.Health
 	var props client.Props
 	var slots []client.Slot
+	sampler := system.New()
+	sampler.Sample()
 	for i := 0; i < 2; i++ {
 		if i == 1 {
 			time.Sleep(interval)
@@ -101,7 +104,8 @@ func runOnce(url string, interval time.Duration, demoMode bool) error {
 	if !st.StartedAt.IsZero() {
 		up = time.Since(st.StartedAt)
 	}
-	fmt.Println(tui.Report(health, props, st, slots, eqs, url, up, nil))
+	sys := sampler.Sample()
+	fmt.Println(tui.Report(health, props, st, slots, eqs, url, up, sys, nil))
 	return nil
 }
 
@@ -128,6 +132,10 @@ func runDemoOnce() error {
 	}
 	st := tr.Stats(len(slots), tui.ProcessingCount(slots))
 	eqs := cost.ForTokenVolume(st.TotalPrompt, st.TotalDecoded)
-	fmt.Println(tui.Report(client.Health{Status: "ok"}, props, st, slots, eqs, "demo", 30*time.Second, nil))
+	sampler := system.New()
+	sampler.Sample()
+	time.Sleep(200 * time.Millisecond)
+	sys := sampler.Sample()
+	fmt.Println(tui.Report(client.Health{Status: "ok"}, props, st, slots, eqs, "demo", 30*time.Second, sys, nil))
 	return nil
 }

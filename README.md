@@ -1,105 +1,150 @@
-# ttftop
-
-A full-screen terminal dashboard for [llama.cpp](https://github.com/ggml-org/llama.cpp) servers, laid out like btop: a segmented status bar, framed meters, braille history graphs, and a live request table. It polls `/health`, `/props` and `/slots`, derives time-to-first-token and token rates, and prices the same token volume against cloud APIs.
-
 ```
-┌ ttftop ───────────────────────────── ● online ─ 15:04:05 ─ 500ms ─ demo ┐
-│ throughput                    │ token history                           │
-│  GEN/PROMPT/TTFT meters       │  filled braille graph for generation    │
-│  tokens · requests · peak     │  line graph for TTFT                    │
-├ context ──────────────────────┼ slots ──────────────────────────────────┤
-│  KV meter · cache · ctx       │  live + completed requests, selectable  │
-├ cloud equivalent ─────────────┴─────────────────────────────────────────┤
-│  ten providers, cheapest first · saving vs the priciest                 │
-└ q quit · r refresh · p pause · +/- rate · c clear · ↑↓ select ──────────┘
+████████╗████████╗███████╗████████╗ ██████╗ ██████╗
+╚══██╔══╝╚══██╔══╝██╔════╝╚══██╔══╝██╔═══██╗██╔══██╗
+   ██║      ██║   █████╗     ██║   ██║   ██║██████╔╝
+   ██║      ██║   ██╔══╝     ██║   ██║   ██║██╔═══╝
+   ██║      ██║   ██║        ██║   ╚██████╔╝██║
+   ╚═╝      ╚═╝   ╚═╝        ╚═╝    ╚═════╝ ╚═╝
 ```
 
-## Why
+```
+ASCII ████████████████████ 80%
+prose █████               20%
+```
 
-llama.cpp serves an OpenAI-compatible API but does not report per-request latency in the completion response, and its Prometheus `/metrics` endpoint is optional and often disabled. `ttftop` reconstructs the numbers from slot state instead. It only sends GETs to `/health`, `/props` and `/slots`, so watching a server with it costs no GPU time and never queues a request behind yours.
+llama.cpp on one side, the box on the other: tok/s, TTFT, KV, slots, cloud
+maths, CPU, GPU, memory and temperatures — in one btop-shaped frame.
 
-## What it measures
+```
+╭─┐ ttftop ┌─────┐ qwen4-35b-a3b-iq3_xxs ┌─────┐ ● online ┌─────┐ 05:38:46 ┌─────┐ - 500ms + ┌─────┐ demo ┌──────╮
+╭─┐ cpu ┌───────────────────────── 22% · 59°C ─╮╭─┐ gpu ┌─────────────── 33% · 60°C ─╮╭─┐ memory ┌─────────────── 72% ─╮
+│CPU  ■■■■■■■■■■■■■■  22% 59°C 3.1G            ││GPU  ■■■■■■■■■■  33% 60°C 34W       ││MEM  ■■■■■■■■■■  72%            │
+│C0 ■·· 19% C1 ···  6% C2 ■·· 22% C3 ···  2%   ││VRAM ■■■■■■■■■■ 1.9G/8.0G           ││SWAP ■■■■■■■■■■ 100%            │
+│C4 ■·· 21% C5 ···  6% C6 ···  2% C7 ■■■100%   ││NVIDIA GeForce RTX 5060 Laptop GPU  ││10.7G / 14.9G                   │
+│C8 ··· 13% C9 ···  8% C10■·· 27% C11■·· 49%   ││⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀││cache 3.6G · avail 4.2G         │
+│C12··· 11% C13··· 15% C14■·· 21% C15■·· 21%   ││                                    ││⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶⣶│
+╰─┘ load 5.89 4.45 4.03 └──────────────────────╯╰─┘ gpu 0 └──────────────────────────╯╰─┘ 14.9G total └────────────────╯
+╭─┐ throughput ┌─────────────── 16.0 t/s ─╮╭─┐ token history ┌────────────────────────────────────────────── 16.0 t/s ─╮
+│GEN   ■■■■■■■■■■■■■■■■■■■■■■ 16.0 t/s    ││GEN  16.0 t/s  peak 16.1 t/s                                               │
+│PROMPT■■■■■■■■■■■■■■■■■■■■■■ 340.6 t/s   ││                                                                           │
+│TTFT  ■■■■■■■■■■■■■■■■■■■■■■ 1.50s       ││                    ⣿⣿⣿⣿⣿⡇  ⣿⣿⣿  ⢸⣿⣿   ⣿⣿⣷⣶⣶   ⣿⣿⡇  ⣿⣿⣿  ⢸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│
+│TOKENS 849 in / 127 out                  ││               ⣀⣀⣸⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│
+│REQS   2 total · 1 done · 1 live         ││               ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│
+╰─┘ session 14.05s └──────────────────────╯│               ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│
+╭─┐ context ┌────────────────────── 0.2% ─╮│               ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│
+│KV    ■■■■■■■■■■■■■■■■■■■■ 0.2%          ││               ⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│
+│USED   170 / 110,592 tok                 ││⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│
+│FREE   110,422 tok                       │╰─┘ window 2m └─────────────────────────────────────────────────────────────╯
+╰─┘ ctx 110,592 └─────────────────────────╯╭─┐ slots ┌───────────────────────────────────────────────────────── 2 req ─╮
+╭─┐ cloud equivalent ┌───────── <$0.0001 ─╮│ slot task  state       prompt         decoded  ttft    gen                │
+│SESSION 849 in / 127 out                 ││▸ 0    2     prompting   170/170        0        —       —                 │
+│GPT-5-nano        ■■■■■■■■■■ <$0.0001    ││ 0    1     done        679            127      1.50s   16.0 t/s           │
+│Claude Haiku 5.5  ■■■■■■■■■■  $0.0001    ││                                                                           │
+│GPT-4o-mini       ■■■■■■■■■■  $0.0002    ││                                                                           │
+│SAVE   $0.008 vs GPT-5.5                 ││───────────────────────────────────────────────────────────────────────────│
+│estimate · list price · no cache/batch   ││selected  task 2 · slot 0 · prompting                                      │
+│                                         ││prompt 170/170 · decoded 0 · ttft — · gen —                                │
+╰─┘ list price └──────────────────────────╯╰─┘ ↑↓ select · 1 live · 1 done └───────────────────────────────────────────╯
+╰─┘ q quit └───────┘ r refresh └───────┘ p pause └───────┘ +/- rate └──────┘ c clear └──────┘ ↑↓ select └───────╯
+```
 
-| Metric | How it is computed |
-| --- | --- |
-| TTFT | First time a task appears on a slot → the first poll where `n_decoded > 0` |
-| Prompt t/s | Δ `n_prompt_tokens_processed` / Δ wall time between polls |
-| Gen t/s | Δ `n_decoded` / Δ wall time between polls |
-| KV | `n_prompt_tokens` / `n_ctx`, summed across slots |
-| Tokens | Prompt and decoded tokens, including the request in flight |
-| Cloud equivalent | Session token counts × the per-1M list prices in `internal/cost` |
+## data flow
 
-Every rate is a polling estimate. At the default 500 ms interval, TTFT and the rates are accurate to roughly one interval. Use `+` / `-` to change it live, or `--interval` on the command line.
+```
+/proc/stat ─────────────┐
+/proc/meminfo ──────────┤
+/sys/class/hwmon/* ─────┼──> internal/system.Sampler ──┐
+nvidia-smi (every 2s) ──┘                              │
+                                                       ├──> tui.Model ──> frame
+/health  /props  /slots ──> internal/client ──┐        │
+                                               ├─> metrics.Tracker ──┘
+                                        cost.Prices ──┘
+```
 
-## Screen
+## panel map
 
-- **Top bar** — app, model, health, clock, poll interval, demo badge.
-- **throughput** — live gen/prompt/TTFT meters scaled to session peaks, token totals, live task, miniature histories.
-- **context** — KV occupancy, cache reuse, context size.
-- **cloud equivalent** — this session's token volume priced against ten providers, cheapest first, with the saving against the most expensive option.
-- **token history** — a filled braille graph for generation t/s and a line graph for TTFT.
-- **slots** — live and recently completed tasks, with a detail line for the selected row.
+```
+┌─ system strip ────────────────────────────────────────────────┐
+│  cpu  40%        │  gpu  32%          │  memory  28%           │
+│  aggregate       │  util / VRAM       │  used / swap           │
+│  per-core grid   │  temp / power      │  cache / available     │
+│  temp / freq     │  mini history      │  mini history          │
+│  load average    │                    │                        │
+├─ inference ───────────────────────────────────────────────────┤
+│  throughput      │  token history                            │
+│  gen/prompt/ttft │  filled gen graph + TTFT line              │
+│  context         │                                           │
+│  KV / cache      │                                           │
+│  cloud equivalent│  slots                                    │
+│  ten providers   │  live + completed, selectable             │
+└───────────────────────────────────────────────────────────────┘
+```
 
-The layout is responsive down to 80×24 and fills wider terminals completely.
-
-## Requirements
-
-- Go 1.27+ (see `go.mod`).
-- A llama.cpp server with the `/slots` endpoint enabled. It is on by default; `--no-slots` turns it off.
-- A terminal at least 80 columns × 24 rows.
-- HTTP or HTTPS. The server can be local or behind a proxy.
-
-## Build and run
+## build
 
 ```fish
 go build -o ttftop ./cmd/ttftop
 
-./ttftop                                  # http://127.0.0.1:18095
-./ttftop --url http://127.0.0.1:8080
+./ttftop                                  # 127.0.0.1:18095
+./ttftop --url http://HOST:8095           # a llama.cpp server
 ./ttftop --interval 250ms
-./ttftop --demo                           # synthetic traffic, no server or GPU
-./ttftop --demo --once                    # one text report, then exit
+./ttftop --demo                           # fake traffic, real machine stats
+./ttftop --once                           # text report, exit
 ```
 
-## Keys
-
-| Key | Action |
-| --- | --- |
-| `q`, `esc`, `ctrl+c` | Quit |
-| `r` | Refresh immediately (also resumes) |
-| `p`, `space` | Pause / resume polling |
-| `+`, `-` | Change the poll interval by 100 ms (100 ms – 2 s) |
-| `c` | Clear graph history and peaks |
-| `↑`, `↓`, `j`, `k` | Select a slot row |
-
-## Flags
-
-| Flag | Default | Meaning |
-| --- | --- | --- |
-| `--url` | `http://127.0.0.1:18095` | llama.cpp server base URL |
-| `--interval` | `500ms` | Poll interval (minimum 100 ms) |
-| `--demo` | off | Simulate one busy slot locally |
-| `--once` | off | Print a plain-text report and exit |
-| `--version` | off | Print the version |
-
-## Code layout
+## keys
 
 ```
-cmd/ttftop        flag parsing, one-shot report, Bubble Tea entrypoint
-internal/client   read-only llama.cpp HTTP client
-internal/metrics  per-slot task tracker and session aggregates
-internal/cost     provider price table and USD formatting
-internal/demo     deterministic synthetic slot traffic
-internal/fmtx     durations, rates, comma groups, bars
-internal/tui      btop-shaped model, boxes, meters, braille graphs
+q / esc / ctrl+c   quit
+r                  refresh now
+p / space          pause / resume
++ / -              poll interval ±100ms (100ms–2s)
+c                  clear graphs + peaks
+↑ / ↓ / j / k      select a slot row
 ```
 
-The graph, box and meter renderers are original Go built on Bubble Tea, Bubbles and Lip Gloss. btop was used as a behavioural and layout reference, not as a source of code or assets.
+## flags
 
-## Limits
+```
+--url       http://127.0.0.1:18095   llama.cpp base URL
+--interval  500ms                     poll interval
+--demo      off                       synthetic traffic, no server
+--once      off                       print one text report
+--version   off                       print version
+```
 
-- It watches slots, not the completion endpoint. A task is identified by `id_task` on a slot; if your server reuses task ids while a slot is busy, a request can be missed.
-- Rates are between polls, not continuous counters. Very short requests can complete inside one interval and will not get a rate.
-- The cloud table is a snapshot of list prices (captured 2026-12-11), excluding cache and batch discounts. Edit `internal/cost/cost.go` when prices move.
-- Only `/slots`-capable servers are supported. vLLM, TGI and Ollama expose different telemetry.
-- No mouse support; keyboard only, like btop.
+## tests
+
+```
+go test ./...                        # all packages
+go test ./internal/tui -run View     # frame size regression
+go test ./internal/system            # /proc + nvidia-smi parsers
+```
+
+```
+internal/client   read-only /health /props /slots
+internal/metrics  per-task TTFT, prompt/gen rates, KV
+internal/system   CPU, memory, hwmon, NVIDIA
+internal/cost     ten-provider price table
+internal/demo     deterministic slot traffic
+internal/fmtx     duration, rate, bytes, bars
+internal/tui      boxes, meters, braille graphs, model
+```
+
+## limits
+
+```
+no /slots?          no ttftop.
+no nvidia-smi?      GPU box says so; CPU/RAM still work.
+AMD dGPU?           util is not sampled (temp may be).
+very short request? can finish inside one poll — no rate.
+cloud prices?       list price snapshot, no cache/batch maths.
+mouse?              no. keyboard only, like btop.
+```
+
+## reference
+
+btop 1.4.8 was studied as a shipped binary and as upstream source; the
+observations, layout ratios and explicit non-goals are in
+[`docs/rea-btop-notes.md`](docs/rea-btop-notes.md). No btop code or assets were
+copied. ttftop's renderers are original Go on Bubble Tea, Bubbles and Lip Gloss.

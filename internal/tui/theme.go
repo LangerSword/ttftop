@@ -85,9 +85,23 @@ func (m meter) view(frac float64, width int) string {
 	if width < 1 {
 		return ""
 	}
+	if m.p.Full == 0 {
+		return miniBar(frac, width)
+	}
 	p := m.p
 	p.Width = width
 	return p.ViewAs(clamp01(frac))
+}
+
+// miniBar is the compact block meter used in CPU per-core rows.
+func miniBar(frac float64, width int) string {
+	if width < 1 {
+		return ""
+	}
+	frac = clamp01(frac)
+	n := int(float64(width)*frac + 0.5)
+	return lipgloss.NewStyle().Foreground(heat(frac)).Render(strings.Repeat("■", n)) +
+		stDim.Render(strings.Repeat("·", width-n))
 }
 
 func clamp01(v float64) float64 {

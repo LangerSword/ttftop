@@ -60,3 +60,30 @@ func TestBar(t *testing.T) {
 		t.Errorf("clamp low: %q", got)
 	}
 }
+
+func TestPct(t *testing.T) {
+	for _, c := range []struct {
+		in   float64
+		want string
+	}{{0, "0.0%"}, {62.34, "62.3%"}, {100, "100.0%"}} {
+		if got := Pct(c.in); got != c.want {
+			t.Fatalf("Pct(%v)=%q want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestSize(t *testing.T) {
+	for _, c := range []struct {
+		in   uint64
+		want string
+	}{
+		{0, "0B"},
+		{64 * 1024, "64K"},
+		{512 * 1024 * 1024, "512M"},
+		{16 * 1024 * 1024 * 1024, "16.0G"},
+	} {
+		if got := Size(c.in); got != c.want {
+			t.Fatalf("Size(%d)=%q want %q", c.in, got, c.want)
+		}
+	}
+}

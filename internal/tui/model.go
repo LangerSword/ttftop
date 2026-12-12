@@ -17,6 +17,7 @@ import (
 	"github.com/LangerSword/ttftop/internal/demo"
 	"github.com/LangerSword/ttftop/internal/fmtx"
 	"github.com/LangerSword/ttftop/internal/metrics"
+	"github.com/LangerSword/ttftop/internal/system"
 )
 
 const (
@@ -33,6 +34,7 @@ type pollMsg struct {
 	health client.Health
 	props  client.Props
 	slots  []client.Slot
+	sys    system.Snapshot
 	err    error
 }
 
@@ -46,15 +48,20 @@ type Model struct {
 	src     *demo.Source
 	tracker *metrics.Tracker
 	prev    *metrics.Snapshot
+	sys     *system.Sampler
 
-	health client.Health
-	props  client.Props
-	slots  []client.Slot
-	stats  metrics.Stats
-	eqs    []cost.Equivalence
+	health  client.Health
+	props   client.Props
+	slots   []client.Slot
+	stats   metrics.Stats
+	eqs     []cost.Equivalence
+	sysSnap system.Snapshot
 
 	genHist  []float64
 	ttftHist []float64
+	cpuHist  []float64
+	gpuHist  []float64
+	memHist  []float64
 	peakGen  float64
 	peakProm float64
 	peakTTFT float64
@@ -71,6 +78,11 @@ type Model struct {
 	ttftMeter   meter
 	kvMeter     meter
 	cloudMeter  meter
+	cpuMeter    meter
+	gpuMeter    meter
+	vramMeter   meter
+	memMeter    meter
+	swapMeter   meter
 }
 
 // New builds a dashboard for one llama.cpp server, or a demo source.
@@ -80,12 +92,18 @@ func New(url string, interval time.Duration, demoMode bool) (Model, error) {
 		interval:    interval,
 		demoMode:    demoMode,
 		tracker:     metrics.NewTracker(),
+		sys:         system.New(),
 		startedAt:   time.Now(),
 		genMeter:    newMeter("#565f89", "#9ece6a"),
 		promptMeter: newMeter("#7dcfff", "#9ece6a"),
 		ttftMeter:   newMeter("#9ece6a", "#f7768e"),
 		kvMeter:     newMeter("#7dcfff", "#bb9af7"),
 		cloudMeter:  newMeter("#7dcfff", "#e0af68"),
+		cpuMeter:    newMeter("#565f89", "#7dcfff"),
+		gpuMeter:    newMeter("#565f89", "#bb9af7"),
+		vramMeter:   newMeter("#565f89", "#e0af68"),
+		memMeter:    newMeter("#565f89", "#9ece6a"),
+		swapMeter:   newMeter("#e0af68", "#f7768e"),
 	}
 	if demoMode {
 		m.src = demo.New(time.Now().UnixNano())
@@ -120,32 +138,37 @@ func (m Model) Poll() tea.Msg { return m.poll() }
 
 func (m Model) poll() tea.Msg {
 	now := time.Now()
+	var sys system.Snapshot
+	if m.sys != nil {
+		sys = m.sys.Sample()
+	}
 	if m.demoMode {
 		if m.src == nil {
-			return pollMsg{at: now, err: fmt.Errorf("demo source not initialised")}
+			return pollMsg{at: now, sys: sys, err: fmt.Errorf("demo source not initialised")}
 		}
 		return pollMsg{
 			at:     now,
 			health: client.Health{Status: "ok"},
 			props:  m.props,
 			slots:  m.src.Next(now),
+			sys:    sys,
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	health, err := m.cl.Health(ctx)
 	if err != nil {
-		return pollMsg{at: now, err: err}
+		return pollMsg{at: now, sys: sys, err: err}
 	}
 	props, err := m.cl.Props(ctx)
 	if err != nil {
-		return pollMsg{at: now, health: health, err: err}
+		return pollMsg{at: now, health: health, sys: sys, err: err}
 	}
 	slots, err := m.cl.Slots(ctx)
 	if err != nil {
-		return pollMsg{at: now, health: health, props: props, err: err}
+		return pollMsg{at: now, health: health, props: props, sys: sys, err: err}
 	}
-	return pollMsg{at: now, health: health, props: props, slots: slots}
+	return pollMsg{at: now, health: health, props: props, slots: slots, sys: sys}
 }
 
 // Update handles ticks, snapshots and keys.
@@ -213,6 +236,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) ingest(msg pollMsg) {
+	m.sysSnap = msg.sys
+	m.cpuHist = pushCapped(m.cpuHist, msg.sys.CPU.Usage, histCap)
+	m.memHist = pushCapped(m.memHist, msg.sys.Mem.UsedFrac, histCap)
+	gpuUtil := 0.0
+	if len(msg.sys.GPUs) > 0 {
+		gpuUtil = msg.sys.GPUs[0].Util
+	}
+	m.gpuHist = pushCapped(m.gpuHist, gpuUtil, histCap)
+
 	if msg.err != nil {
 		m.lastErr = msg.err
 		m.health.Status = "offline"
@@ -273,20 +305,36 @@ func (m Model) View() string {
 	}
 
 	mainH := h - 2
+	sysH := int(math.Round(float64(mainH) * 0.24))
+	sysH = clampInt(sysH, 7, 12)
+	if sysH > mainH-8 {
+		sysH = maxInt(4, mainH-8)
+	}
+	infH := mainH - sysH
+
+	cpuW := int(math.Round(float64(w) * 0.40))
+	gpuW := int(math.Round(float64(w) * 0.32))
+	memW := w - cpuW - gpuW
+
 	leftW := int(math.Round(float64(w) * 0.36))
 	leftW = clampInt(leftW, 34, w-44)
 	rightW := w - leftW
 
-	leftTopH := int(math.Round(float64(mainH) * 0.34))
-	leftTopH = clampInt(leftTopH, 7, mainH-9)
-	leftMidH := int(math.Round(float64(mainH) * 0.26))
-	leftMidH = clampInt(leftMidH, 4, mainH-leftTopH-5)
-	leftBotH := mainH - leftTopH - leftMidH
+	leftTopH := int(math.Round(float64(infH) * 0.34))
+	leftTopH = clampInt(leftTopH, 5, maxInt(5, infH-8))
+	leftMidH := int(math.Round(float64(infH) * 0.26))
+	leftMidH = clampInt(leftMidH, 3, maxInt(3, infH-leftTopH-5))
+	leftBotH := infH - leftTopH - leftMidH
 
-	rightTopH := int(math.Round(float64(mainH) * 0.50))
-	rightTopH = clampInt(rightTopH, 7, mainH-6)
-	rightBotH := mainH - rightTopH
+	rightTopH := int(math.Round(float64(infH) * 0.50))
+	rightTopH = clampInt(rightTopH, 5, maxInt(5, infH-6))
+	rightBotH := infH - rightTopH
 
+	sysRow := lipgloss.JoinHorizontal(lipgloss.Top,
+		m.cpuBox(cpuW, sysH).render(),
+		m.gpuBox(gpuW, sysH).render(),
+		m.memBox(memW, sysH).render(),
+	)
 	left := strings.Join([]string{
 		m.throughputBox(leftW, leftTopH).render(),
 		m.contextBox(leftW, leftMidH).render(),
@@ -299,6 +347,7 @@ func (m Model) View() string {
 
 	frame := strings.Join([]string{
 		m.topBar(w),
+		sysRow,
 		lipgloss.JoinHorizontal(lipgloss.Top, left, right),
 		m.bottomBar(w),
 	}, "\n")
@@ -343,6 +392,171 @@ func (m Model) bottomBar(w int) string {
 		items = append(items, barItem{shortErr(m.lastErr.Error(), 32), stRed})
 	}
 	return renderBar(w, items, true)
+}
+
+func (m Model) cpuBox(w, h int) boxSpec {
+	cpu := m.sysSnap.CPU
+	innerW, innerH := w-2, h-2
+	meterW := clampInt(innerW-24, 6, 14)
+	head := stDim.Render("CPU  ") + m.cpuMeter.view(cpu.Usage, meterW) +
+		" " + stValue.Render(fmt.Sprintf("%3.0f%%", cpu.Usage*100))
+	if cpu.TempC > 0 {
+		head += " " + tempStyle(cpu.TempC).Render(fmt.Sprintf("%.0f°C", cpu.TempC))
+	}
+	if cpu.MHz > 0 && innerW > 34 {
+		head += " " + stDim.Render(fmt.Sprintf("%.1fG", cpu.MHz/1000))
+	}
+	rows := []string{head}
+	cols := 4
+	if innerW < 44 {
+		cols = 2
+	}
+	cellW := innerW / cols
+	avail := innerH - 1
+	for r := 0; r < avail; r++ {
+		var line string
+		for c := 0; c < cols; c++ {
+			idx := r*cols + c
+			if idx >= len(cpu.PerCore) || idx >= cols*avail {
+				break
+			}
+			line += coreCell(idx, cpu.PerCore[idx], cellW)
+		}
+		if line == "" {
+			break
+		}
+		rows = append(rows, line)
+	}
+	if len(rows) < innerH && cpu.Model != "" {
+		rows = append(rows, stDim.Render(padTo(cpu.Model, innerW)))
+	}
+	if len(rows) < innerH && len(m.cpuHist) > 1 {
+		rows = append(rows, stDim.Render("HIST ")+renderGraph(m.cpuHist, maxInt(1, innerW-5), 1, 1)[0])
+	}
+	foot := fmt.Sprintf("load %.2f %.2f %.2f", cpu.Load[0], cpu.Load[1], cpu.Load[2])
+	if innerW < 30 {
+		foot = fmt.Sprintf("load %.2f", cpu.Load[0])
+	}
+	right := fmt.Sprintf("%.0f%%", cpu.Usage*100)
+	if cpu.TempC > 0 {
+		right += fmt.Sprintf(" · %.0f°C", cpu.TempC)
+	}
+	if cpu.Threads > 0 && innerW > 50 {
+		right += fmt.Sprintf(" · %dt", cpu.Threads)
+	}
+	return boxSpec{
+		title:  "cpu",
+		right:  right,
+		foot:   foot,
+		accent: cAccent,
+		w:      w,
+		h:      h,
+		lines:  rows,
+	}
+}
+
+func (m Model) gpuBox(w, h int) boxSpec {
+	innerW, innerH := w-2, h-2
+	if len(m.sysSnap.GPUs) == 0 {
+		rows := []string{stDim.Render("no GPU telemetry")}
+		if innerH > 2 {
+			rows = append(rows, stDim.Render("nvidia-smi not found"))
+		}
+		return boxSpec{title: "gpu", right: "—", foot: "gpu", accent: cPurple, w: w, h: h, lines: rows}
+	}
+	g := m.sysSnap.GPUs[0]
+	meterW := clampInt(innerW-26, 6, 12)
+	head := stDim.Render("GPU  ") + m.gpuMeter.view(g.Util, meterW) +
+		" " + stValue.Render(fmt.Sprintf("%3.0f%%", g.Util*100))
+	if g.TempC > 0 {
+		head += " " + tempStyle(g.TempC).Render(fmt.Sprintf("%.0f°C", g.TempC))
+	}
+	if g.PowerW > 0 {
+		head += " " + stDim.Render(fmt.Sprintf("%.0fW", g.PowerW))
+	}
+	vram := 0.0
+	if g.MemTotal > 0 {
+		vram = float64(g.MemUsed) / float64(g.MemTotal)
+	}
+	rows := []string{
+		head,
+		stDim.Render("VRAM ") + m.vramMeter.view(vram, meterW) + " " +
+			stValue.Render(fmt.Sprintf("%s/%s", fmtx.Size(g.MemUsed), fmtx.Size(g.MemTotal))),
+	}
+	if innerH > 3 {
+		rows = append(rows, stDim.Render(padTo(g.Name, innerW)))
+	}
+	if len(rows) < innerH && len(m.gpuHist) > 1 {
+		rows = append(rows, renderGraph(m.gpuHist, innerW, 1, 1)[0])
+	}
+	right := fmt.Sprintf("%.0f%%", g.Util*100)
+	if g.TempC > 0 {
+		right += fmt.Sprintf(" · %.0f°C", g.TempC)
+	}
+	return boxSpec{
+		title:  "gpu",
+		right:  right,
+		foot:   "gpu 0",
+		accent: cPurple,
+		w:      w,
+		h:      h,
+		lines:  rows,
+	}
+}
+
+func (m Model) memBox(w, h int) boxSpec {
+	mem := m.sysSnap.Mem
+	innerW, innerH := w-2, h-2
+	meterW := clampInt(innerW-22, 4, 10)
+	rows := []string{
+		stDim.Render("MEM  ") + m.memMeter.view(mem.UsedFrac, meterW) +
+			" " + stValue.Render(fmt.Sprintf("%3.0f%%", mem.UsedFrac*100)),
+		stDim.Render("SWAP ") + m.swapMeter.view(mem.SwapFrac, meterW) +
+			" " + stValue.Render(fmt.Sprintf("%3.0f%%", mem.SwapFrac*100)),
+	}
+	if innerH > 2 {
+		rows = append(rows, stDim.Render(fmtx.Size(mem.Used)+" / "+fmtx.Size(mem.Total)))
+	}
+	if innerH > 3 {
+		rows = append(rows, stDim.Render("cache "+fmtx.Size(mem.Cached)+" · avail "+fmtx.Size(mem.Available)))
+	}
+	if len(rows) < innerH && len(m.memHist) > 1 {
+		rows = append(rows, renderGraph(m.memHist, innerW, 1, 1)[0])
+	}
+	return boxSpec{
+		title:  "memory",
+		right:  fmt.Sprintf("%.0f%%", mem.UsedFrac*100),
+		foot:   fmtx.Size(mem.Total) + " total",
+		accent: cGreen,
+		w:      w,
+		h:      h,
+		lines:  rows,
+	}
+}
+
+func coreCell(i int, frac float64, w int) string {
+	if w < 8 {
+		return ""
+	}
+	barW := clampInt(w-8, 3, 8)
+	cell := stDim.Render(fmt.Sprintf("C%-2d", i)) +
+		miniBar(frac, barW) +
+		stValue.Render(fmt.Sprintf("%3.0f%%", frac*100))
+	if w < 9 {
+		return padTo(cell, w)
+	}
+	return padTo(cell, w-1) + " "
+}
+
+func tempStyle(v float64) lipgloss.Style {
+	switch {
+	case v >= 85:
+		return stRed
+	case v >= 70:
+		return stAmber
+	default:
+		return stGreen
+	}
 }
 
 func (m Model) throughputBox(w, h int) boxSpec {
@@ -721,7 +935,7 @@ func kvFrac(slots []client.Slot) float64 {
 }
 
 // Report is the plain-text one-shot view for --once.
-func Report(health client.Health, props client.Props, stats metrics.Stats, slots []client.Slot, eqs []cost.Equivalence, url string, up time.Duration, lastErr error) string {
+func Report(health client.Health, props client.Props, stats metrics.Stats, slots []client.Slot, eqs []cost.Equivalence, url string, up time.Duration, sys system.Snapshot, lastErr error) string {
 	model := "unknown model"
 	if props.ModelPath != "" {
 		model = filepath.Base(props.ModelPath)
@@ -755,6 +969,14 @@ func Report(health client.Health, props client.Props, stats metrics.Stats, slots
 		fmtx.Int(stats.TotalPrompt), fmtx.Int(stats.TotalDecoded), stats.Requests, stats.Completed)
 	fmt.Fprintf(&b, "kv: %s %s  %s/%s\n", fmtx.Bar(kvFrac(slots), 18),
 		fmtx.Pct(kvFrac(slots)*100), fmtx.Int(kvUsed(slots)), fmtx.Int(kvTotal(slots)))
+	gpu := "—"
+	if len(sys.GPUs) > 0 {
+		g := sys.GPUs[0]
+		gpu = fmt.Sprintf("%.0f%% %.0f°C %s/%s", g.Util*100, g.TempC, fmtx.Size(g.MemUsed), fmtx.Size(g.MemTotal))
+	}
+	fmt.Fprintf(&b, "system: cpu %.0f%% %.0f°C %.1fGHz · mem %s/%s · gpu %s\n",
+		sys.CPU.Usage*100, sys.CPU.TempC, sys.CPU.MHz/1000,
+		fmtx.Size(sys.Mem.Used), fmtx.Size(sys.Mem.Total), gpu)
 	if len(eqs) > 0 && stats.TotalPrompt+stats.TotalDecoded > 0 {
 		b.WriteString("cloud equivalent:")
 		for i, e := range eqs {
